@@ -376,11 +376,6 @@ local function resetCycle()
     cycleStart = os.clock()
 end
 
-local function isWanted(tree)
-    return isStanding(tree) and ((Flags.chop and wantedMutation(tree))
-        or (Flags.chocolate and chocolateOnly(tree))) and true or false
-end
-
 local function rememberZones()
     if os.clock() - cycleStart > RESET_SECONDS then resetCycle() end
     for _, zone in ipairs(getZones()) do
@@ -390,11 +385,14 @@ local function rememberZones()
         end
         if hasTrees(zone.inst) then
             -- masih ada incaran yang belum dicoba: boleh didatengin lagi kalau ke-unload
-            local left = nil
+            local chopLeft, chocoLeft = false, false
             for _, tree in ipairs(zone.inst.Trees:GetChildren()) do
-                if isWanted(tree) and not done[tree:GetAttribute("TreeId") or tree] then left = true end
+                if isStanding(tree) and not done[tree:GetAttribute("TreeId") or tree] then
+                    chopLeft = chopLeft or wantedMutation(tree) ~= nil
+                    chocoLeft = chocoLeft or chocolateOnly(tree) ~= nil
+                end
             end
-            pending[zone.index] = left
+            pending[zone.index] = { chop = chopLeft, chocolate = chocoLeft }
             checked[zone.index] = true
         end
     end
@@ -421,8 +419,10 @@ local function scout(id)
     local zones = getZones()
     for i = #zones, 1, -1 do
         local zone = zones[i]
+        local left = pending[zone.index]
         if zone.index <= Config.MaxZone and not hasTrees(zone.inst)
-            and (not checked[zone.index] or pending[zone.index]) then
+            and (not checked[zone.index] or (left and ((Flags.chop and left.chop)
+                or (Flags.chocolate and left.chocolate)))) then
             local center = zoneCenter(zone.index)
             if not center and not checked[0] then
                 if tweenTo(Config.HomeCFrame, id) then
@@ -659,6 +659,7 @@ for i, mutation in ipairs(Mutations) do
     chip.Activated:Connect(function()
         local on = not Config.Selected[mutation]
         Config.Selected[mutation] = on or nil
+        resetCycle()
         count = count + (on and 1 or -1)
         dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (panel.Visible and "^" or "v")
         fade(chip, { BackgroundColor3 = on and ACCENT or CARD })
@@ -699,7 +700,6 @@ end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
 local function restart()
     runId = runId + 1
-    resetCycle()
     running = alive and (Flags.chop or Flags.chocolate or Flags.train)
     if activeTween then activeTween:Cancel() end
     if running then task.spawn(farmLoop, runId) else setStatus("") end
