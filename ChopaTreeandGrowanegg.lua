@@ -2,7 +2,6 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
@@ -22,7 +21,6 @@ local Config = {
     AxeKeyword = "axe",
     Selected = {},
     GiantMin = 1000,      -- nilai attribute Giant untuk +1000% (info dari user)
-    RightClick = false,   -- klik kanan bisa kena pohon di bawah kursor
 }
 
 local Mutations = { "Shiny", "Wet", "Bloom", "Electric", "Chocolate", "Gold", "Toxic",
@@ -235,7 +233,6 @@ local function chop(tree, before, position, id)
             return false
         end
         tool:Activate()
-        if Config.RightClick and mouse2click and (not isrbxactive or isrbxactive()) then pcall(mouse2click) end
         task.wait(Config.SwingDelay)
         if os.clock() - started > 8 and tree:GetAttribute("Health") == startHealth then
             setStatus("health pohon ga turun, cek swing / jarak")
@@ -310,29 +307,6 @@ local function farmLoop(id)
         end
         task.wait(0.1)
     end
-end
-
----------------------------------------------------------------- dump struktur
-local function dumpZones()
-    local lines = {}
-    local function walk(inst, depth)
-        if depth > 5 or #lines > 300 then return end
-        local extra = ""
-        local ok, json = pcall(HttpService.JSONEncode, HttpService, inst:GetAttributes())
-        if ok and json ~= "[]" and json ~= "{}" then extra = " " .. json end
-        if inst:IsA("TextLabel") then extra = extra .. " text=" .. inst.ContentText end
-        table.insert(lines, string.rep("  ", depth) .. inst.Name .. " [" .. inst.ClassName .. "]" .. extra)
-        for i, child in ipairs(inst:GetChildren()) do
-            if i > 12 then break end
-            walk(child, depth + 1)
-        end
-    end
-    local zones = getZones()
-    if zones[#zones] then walk(zones[#zones].inst, 0) end
-    local text = table.concat(lines, "\n")
-    print(text)
-    if setclipboard then setclipboard(text) end
-    setStatus(#lines > 0 and "struktur zone di-copy" or "zone ga ketemu")
 end
 
 ---------------------------------------------------------------- gui
@@ -471,14 +445,7 @@ corner(track, 11)
 local knob = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16),
     BackgroundColor3 = TEXT }, track)
 corner(knob, 8)
-local giantLabel = label(mainPage, "Min nilai Giant (+1000%)", UDim2.fromOffset(4, 120), UDim2.new(1, -90, 0, 32))
-local giantBox = input(mainPage, "1000", tostring(Config.GiantMin), UDim2.new(1, -80, 0, 120), UDim2.fromOffset(80, 32))
-connect(giantBox.FocusLost, function()
-    local n = tonumber(giantBox.Text)
-    Config.GiantMin = n and n > 0 and n or nil
-    giantBox.Text = Config.GiantMin and tostring(Config.GiantMin) or ""
-end)
-local status = label(mainPage, "siap", UDim2.fromOffset(4, 158), UDim2.new(1, -8, 0, 40), 11, MUTED)
+local status = label(mainPage, "", UDim2.fromOffset(4, 120), UDim2.new(1, -8, 0, 40), 11, MUTED)
 status.TextWrapped = true
 setStatus = function(text) status.Text = text end
 
@@ -513,7 +480,7 @@ end)
 dropdown.Activated:Connect(function()
     local show = not panel.Visible
     panel.Visible = show
-    for _, item in ipairs({ zoneLabel, zoneBox, row, giantLabel, giantBox, status }) do
+    for _, item in ipairs({ zoneLabel, zoneBox, row, status }) do
         item.Visible = not show
     end
     dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (show and "^" or "v")
@@ -536,31 +503,6 @@ local function stepper(y, title, key, step, minValue, maxValue)
     refresh()
 end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
-local click = button(settingsPage, "Klik kanan tambahan: OFF", UDim2.fromOffset(0, 48), UDim2.new(1, 0, 0, 34))
-click.Activated:Connect(function()
-    Config.RightClick = not Config.RightClick
-    click.Text = "Klik kanan tambahan: " .. (Config.RightClick and "ON" or "OFF")
-end)
-button(settingsPage, "Copy struktur zone (debug)", UDim2.fromOffset(0, 96), UDim2.new(1, 0, 0, 34)).Activated:Connect(dumpZones)
-button(settingsPage, "Scan nilai Giant", UDim2.fromOffset(0, 138), UDim2.new(1, 0, 0, 34)).Activated:Connect(function()
-    local lines = {}
-    for _, zone in ipairs(getZones()) do
-        local trees = zone.inst:FindFirstChild("Trees")
-        for _, tree in ipairs(trees and trees:GetChildren() or {}) do
-            local giant = tree:GetAttribute("Giant")
-            if type(giant) == "number" and giant > 0 then
-                table.insert(lines, "zone " .. zone.index .. " " .. tree.Name .. " Giant=" .. giant)
-            end
-        end
-    end
-    local text = #lines > 0 and table.concat(lines, "\n") or "ga ada pohon Giant sekarang"
-    print(text)
-    if setclipboard then setclipboard(text) end
-    showPage("Main")
-    setStatus(#lines > 0 and (lines[1] .. " (" .. #lines .. " pohon, di-copy)") or text)
-end)
-local unload = button(settingsPage, "Unload script", UDim2.fromOffset(0, 176), UDim2.new(1, 0, 0, 34), RED)
-
 local function setRunning(value)
     running = value
     runId = runId + 1
@@ -570,16 +512,10 @@ local function setRunning(value)
         task.spawn(farmLoop, runId)
     else
         if activeTween then activeTween:Cancel() end
-        setStatus("berhenti")
+        setStatus("")
     end
 end
-row.Activated:Connect(function()
-    if not running and Config.Selected["+1000%"] and not Config.GiantMin then
-        setStatus("+1000% dilewati: isi dulu min nilai Giant")
-        task.wait(2)
-    end
-    setRunning(not running)
-end)
+row.Activated:Connect(function() setRunning(not running) end)
 
 -- tombol buka tutup
 local toggle = button(gui, "AH", UDim2.new(0, 16, 0.3, 0), UDim2.fromOffset(46, 46), BG)
@@ -639,7 +575,5 @@ local function destroy()
     gui:Destroy()
 end
 env.ChopFarmStop = destroy
-unload.Activated:Connect(destroy)
-
 showPage("Main")
 setOpen(true)
