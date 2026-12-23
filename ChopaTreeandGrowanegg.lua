@@ -183,15 +183,6 @@ local function standPoint(tree, position, radius)
     return best
 end
 
-local function teleportTo(goal, id)
-    local root = rootPart()
-    if not root or not active(id) then return false end
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.CFrame = goal
-    task.wait(0.3)
-    return active(id)
-end
-
 local function equipAxe()
     local _, hum, char = rootPart()
     if not hum then return nil end
@@ -259,7 +250,7 @@ end
 local function pickup(fruit, id)
     local prompt = fruit:FindFirstChildWhichIsA("ProximityPrompt", true)
     if not prompt then return false end
-    if not teleportTo(CFrame.new(fruit:GetPivot().Position + Vector3.new(0, 3, 0)), id) then return false end
+    if not tweenTo(CFrame.new(fruit:GetPivot().Position + Vector3.new(0, 3, 0)), id) then return false end
     for _ = 1, 4 do
         if not active(id) then return false end
         if not fruit.Parent or not prompt.Parent then return true end
@@ -291,7 +282,7 @@ local function harvest(tree, mutation, zone, pick, collect, id)
     local standY = trunk and trunk.Position.Y - trunk.Size.Y / 2 + 3 or Config.HomeCFrame.Position.Y
     stand = Vector3.new(stand.X, standY, stand.Z)
     setStatus("menuju " .. mutation .. " di zone " .. zone)
-    if not teleportTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then return end
+    if not tweenTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then return end
     local before = snapshotFruits()
     setStatus("nebang " .. mutation)
     local felled = pick(tree) and chop(tree, before, position, id, pick)
@@ -303,7 +294,7 @@ local function harvest(tree, mutation, zone, pick, collect, id)
         end
         task.wait(0.5)
         for _, fruit in ipairs(newFruits(before, position)) do pickup(fruit, id) end
-        teleportTo(Config.HomeCFrame, id)
+        tweenTo(Config.HomeCFrame, id)
         task.wait(1)
     end
     skipped[tree] = os.clock() + 15
@@ -325,7 +316,7 @@ local function myPlot()
     return nil
 end
 
-local function train()
+local function train(id)
     local root = rootPart()
     local plot = myPlot()
     if not root then return end
@@ -347,8 +338,7 @@ local function train()
     local radius = math.max(bark.Size.X, bark.Size.Y, bark.Size.Z) / 2 + Config.TrainGap
     local stand = bark.Position + away * radius
     if (root.Position - stand).Magnitude > 4 then
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.CFrame = CFrame.lookAt(stand, Vector3.new(bark.Position.X, stand.Y, bark.Position.Z))
+        tweenTo(CFrame.lookAt(stand, Vector3.new(bark.Position.X, stand.Y, bark.Position.Z)), id)
     end
     setStatus("training di " .. plot.Name)
 end
@@ -409,6 +399,14 @@ local function scout(id)
         if zone.index <= Config.MaxZone and not hasTrees(zone.inst)
             and os.clock() - (visited[zone.index] or -math.huge) > RESET_SECONDS then
             local center = zoneCenter(zone.index)
+            if not center and os.clock() - (visited[0] or -math.huge) > RESET_SECONDS then
+                if tweenTo(Config.HomeCFrame, id) then
+                    task.wait(3)
+                    visited[0] = os.clock()
+                    rememberZones()
+                end
+                return true
+            end
             if center then
                 setStatus("")
                 if tweenTo(CFrame.new(center), id) then
@@ -454,13 +452,13 @@ local function farmLoop(id)
                 needReturn = true
             elseif Flags.train then
                 needReturn = false
-                train()
+                train(id)
             elseif Flags.chocolate and findTarget(chocolateOnly, true) then
                 -- pohonnya masih ada tapi baru gagal ditebang: tunggu di tempat
                 setStatus("chocolate gagal ditebang, nyoba lagi sebentar")
             elseif needReturn then
                 setStatus("chocolate habis, balik")
-                if teleportTo(Config.HomeCFrame, id) then needReturn = false end
+                if tweenTo(Config.HomeCFrame, id) then needReturn = false end
             else
                 setStatus(Flags.chop and next(Config.Selected) == nil and "pilih mutasi dulu" or "nunggu pohon incaran")
             end
@@ -615,9 +613,6 @@ end
 local row, showChop = makeToggle(mainPage, "Auto Chop", 80)
 local trainRow, showTrain = makeToggle(mainPage, "Auto Training", 120)
 local chocoRow, showChoco = makeToggle(eventPage, "Auto Chocolate (Not pickup)", 0)
-local status = label(mainPage, "", UDim2.fromOffset(4, 162), UDim2.new(1, -8, 0, 36), 11, MUTED)
-status.TextWrapped = true
-setStatus = function(text) status.Text = text end
 
 local panel = make("Frame", { Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40),
     BackgroundTransparency = 1, Visible = false, ZIndex = 5 }, mainPage)
@@ -650,7 +645,7 @@ end)
 dropdown.Activated:Connect(function()
     local show = not panel.Visible
     panel.Visible = show
-    for _, item in ipairs({ zoneLabel, zoneBox, row, trainRow, status }) do
+    for _, item in ipairs({ zoneLabel, zoneBox, row, trainRow }) do
         item.Visible = not show
     end
     dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (show and "^" or "v")
@@ -675,6 +670,7 @@ end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
 local function restart()
     runId = runId + 1
+    table.clear(visited)
     running = alive and (Flags.chop or Flags.chocolate or Flags.train)
     if activeTween then activeTween:Cancel() end
     if running then task.spawn(farmLoop, runId) else setStatus("") end
