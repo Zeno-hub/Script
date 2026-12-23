@@ -67,7 +67,7 @@ end
 
 local function isStanding(tree)
     local health = tree:GetAttribute("Health")
-    return tree.Parent ~= nil and tree:GetAttribute("State") == "Standing"
+    return tree.Parent ~= nil and tree:GetAttribute("State") ~= "Felled"
         and type(health) == "number" and health > 0
 end
 
@@ -183,6 +183,15 @@ local function standPoint(tree, position, radius)
     return best
 end
 
+local function teleportTo(goal, id)
+    local root = rootPart()
+    if not root or not active(id) then return false end
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.CFrame = goal
+    task.wait(0.3)
+    return active(id)
+end
+
 local function equipAxe()
     local _, hum, char = rootPart()
     if not hum then return nil end
@@ -222,12 +231,11 @@ local function newFruits(before, position)
     return out
 end
 
+-- ayun terus sampai tumbang; nyerah kalau health ga berubah 15 detik
 local function chop(tree, before, position, id, pick)
-    local started = os.clock()
-    local startHealth = tree:GetAttribute("Health")
-    while active(id) and os.clock() - started < Config.ChopTimeout do
-        if not isStanding(tree) or #newFruits(before, position) > 0 then return true end
-        -- batal kalau pohon ini udah bukan incaran
+    local lastHealth, changedAt = tree:GetAttribute("Health"), os.clock()
+    while active(id) do
+        if not isStanding(tree) then return true end
         if not pick(tree) then return false end
         local tool = equipAxe()
         if not tool then
@@ -236,8 +244,11 @@ local function chop(tree, before, position, id, pick)
         end
         tool:Activate()
         task.wait(Config.SwingDelay)
-        if os.clock() - started > 8 and tree:GetAttribute("Health") == startHealth then
-            setStatus("health pohon ga turun, cek swing / jarak")
+        local health = tree:GetAttribute("Health")
+        if health ~= lastHealth then
+            lastHealth, changedAt = health, os.clock()
+        elseif os.clock() - changedAt > 15 then
+            setStatus("health pohon ga turun")
             task.wait(2)
             return false
         end
@@ -248,7 +259,7 @@ end
 local function pickup(fruit, id)
     local prompt = fruit:FindFirstChildWhichIsA("ProximityPrompt", true)
     if not prompt then return false end
-    if not tweenTo(CFrame.new(fruit:GetPivot().Position + Vector3.new(0, 3, 0)), id) then return false end
+    if not teleportTo(CFrame.new(fruit:GetPivot().Position + Vector3.new(0, 3, 0)), id) then return false end
     for _ = 1, 4 do
         if not active(id) then return false end
         if not fruit.Parent or not prompt.Parent then return true end
@@ -273,7 +284,6 @@ local function chocolateOnly(tree)
 end
 
 local function harvest(tree, mutation, zone, pick, collect, id)
-    if collect and not tweenTo(Config.HomeCFrame, id) then return end
     unequip()
     if not tree.Parent then return end
     local position, trunk = trunkPosition(tree)
@@ -281,15 +291,19 @@ local function harvest(tree, mutation, zone, pick, collect, id)
     local standY = trunk and trunk.Position.Y - trunk.Size.Y / 2 + 3 or Config.HomeCFrame.Position.Y
     stand = Vector3.new(stand.X, standY, stand.Z)
     setStatus("menuju " .. mutation .. " di zone " .. zone)
-    if not tweenTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then return end
+    if not teleportTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then return end
     local before = snapshotFruits()
     setStatus("nebang " .. mutation)
     local felled = pick(tree) and chop(tree, before, position, id, pick)
     unequip()
     if felled and collect then
-        task.wait(1)
+        local started = os.clock()
+        while active(id) and #newFruits(before, position) == 0 and os.clock() - started < 3 do
+            task.wait(0.2)
+        end
+        task.wait(0.5)
         for _, fruit in ipairs(newFruits(before, position)) do pickup(fruit, id) end
-        tweenTo(Config.HomeCFrame, id)
+        teleportTo(Config.HomeCFrame, id)
         task.wait(1)
     end
     skipped[tree] = os.clock() + 15
@@ -344,6 +358,7 @@ local needReturn = false -- habis nebang chocolate, belum balik
 
 -- streaming: zona jauh kosong sampai didatengin
 local zoneCenters, visited = {}, {}
+local RESET_SECONDS = 300 -- pohon reset tiap 5 menit
 
 local function hasTrees(zone)
     local trees = zone:FindFirstChild("Trees")
@@ -355,6 +370,17 @@ local function rememberZones()
         local ground = zone.inst:FindFirstChild("Ground")
         if ground and ground:IsA("BasePart") then
             zoneCenters[zone.index] = ground.Position + Vector3.new(0, ground.Size.Y / 2 + 3, 0)
+        end
+        -- zona yang udah keliatan isinya dianggap udah dicek, kecuali masih ada incaran
+        if hasTrees(zone.inst) then
+            local pending = false
+            for _, tree in ipairs(zone.inst.Trees:GetChildren()) do
+                if isStanding(tree) and ((Flags.chop and wantedMutation(tree))
+                    or (Flags.chocolate and chocolateOnly(tree))) then
+                    pending = true
+                end
+            end
+            visited[zone.index] = not pending and (visited[zone.index] or os.clock()) or nil
         end
     end
 end
@@ -381,10 +407,10 @@ local function scout(id)
     for i = #zones, 1, -1 do
         local zone = zones[i]
         if zone.index <= Config.MaxZone and not hasTrees(zone.inst)
-            and os.clock() - (visited[zone.index] or -math.huge) > 60 then
+            and os.clock() - (visited[zone.index] or -math.huge) > RESET_SECONDS then
             local center = zoneCenter(zone.index)
             if center then
-                setStatus("ngecek zone " .. zone.index)
+                setStatus("")
                 if tweenTo(CFrame.new(center), id) then
                     local root = rootPart()
                     if root then
@@ -425,7 +451,7 @@ local function farmLoop(id)
                 harvest(tree, mutation, zone, pick, collect, id)
                 needReturn = not collect
             elseif (Flags.chocolate or (Flags.chop and next(Config.Selected) ~= nil)) and scout(id) then
-                needReturn = not Flags.chop
+                needReturn = true
             elseif Flags.train then
                 needReturn = false
                 train()
@@ -434,7 +460,7 @@ local function farmLoop(id)
                 setStatus("chocolate gagal ditebang, nyoba lagi sebentar")
             elseif needReturn then
                 setStatus("chocolate habis, balik")
-                if tweenTo(Config.HomeCFrame, id) then needReturn = false end
+                if teleportTo(Config.HomeCFrame, id) then needReturn = false end
             else
                 setStatus(Flags.chop and next(Config.Selected) == nil and "pilih mutasi dulu" or "nunggu pohon incaran")
             end
