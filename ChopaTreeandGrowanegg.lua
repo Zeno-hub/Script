@@ -273,7 +273,7 @@ local function chocolateOnly(tree)
 end
 
 local function harvest(tree, mutation, zone, pick, collect, id)
-    if not tweenTo(Config.HomeCFrame, id) then return end
+    if collect and not tweenTo(Config.HomeCFrame, id) then return end
     unequip()
     if not tree.Parent then return end
     local position, trunk = trunkPosition(tree)
@@ -340,6 +340,8 @@ local function train()
 end
 
 -- prioritas: auto chop, lalu chocolate, lalu training
+local needReturn = false -- habis nebang chocolate, belum balik
+
 local function farmLoop(id)
     while active(id) do
         if not rootPart() then
@@ -356,8 +358,13 @@ local function farmLoop(id)
             end
             if tree then
                 harvest(tree, mutation, zone, pick, collect, id)
+                needReturn = not collect
             elseif Flags.train then
+                needReturn = false
                 train()
+            elseif needReturn then
+                setStatus("chocolate habis, balik")
+                if tweenTo(Config.HomeCFrame, id) then needReturn = false end
             else
                 setStatus(Flags.chop and next(Config.Selected) == nil and "pilih mutasi dulu" or "nunggu pohon incaran")
             end
