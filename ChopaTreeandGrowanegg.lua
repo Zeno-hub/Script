@@ -274,6 +274,8 @@ local function chocolateOnly(tree)
     return nil
 end
 
+local done = {}
+
 local function harvest(tree, mutation, zone, pick, collect, id)
     unequip()
     if not tree.Parent then return end
@@ -298,6 +300,7 @@ local function harvest(tree, mutation, zone, pick, collect, id)
         task.wait(1)
     end
     skipped[tree] = os.clock() + 15
+    done[tree:GetAttribute("TreeId") or tree] = true
 end
 
 -- plot yang tulisan Username-nya sama dengan nama player
@@ -345,7 +348,10 @@ end
 
 -- prioritas: auto chop, lalu chocolate, lalu training
 -- streaming: zona jauh kosong sampai didatengin
-local zoneCenters, visited = {}, {}
+local zoneCenters = {}
+-- satu siklus: tiap zona dicek sekali, semua direset bareng
+local checked, pending = {}, {}
+local cycleStart = os.clock()
 local RESET_SECONDS = 300 -- pohon reset tiap 5 menit
 
 local function hasTrees(zone)
@@ -353,22 +359,33 @@ local function hasTrees(zone)
     return trees ~= nil and #trees:GetChildren() > 0
 end
 
+local function resetCycle()
+    table.clear(checked)
+    table.clear(pending)
+    table.clear(done)
+    cycleStart = os.clock()
+end
+
+local function isWanted(tree)
+    return isStanding(tree) and ((Flags.chop and wantedMutation(tree))
+        or (Flags.chocolate and chocolateOnly(tree))) and true or false
+end
+
 local function rememberZones()
+    if os.clock() - cycleStart > RESET_SECONDS then resetCycle() end
     for _, zone in ipairs(getZones()) do
         local ground = zone.inst:FindFirstChild("Ground")
         if ground and ground:IsA("BasePart") then
             zoneCenters[zone.index] = ground.Position + Vector3.new(0, ground.Size.Y / 2 + 3, 0)
         end
-        -- zona yang udah keliatan isinya dianggap udah dicek, kecuali masih ada incaran
         if hasTrees(zone.inst) then
-            local pending = false
+            -- masih ada incaran yang belum dicoba: boleh didatengin lagi kalau ke-unload
+            local left = nil
             for _, tree in ipairs(zone.inst.Trees:GetChildren()) do
-                if isStanding(tree) and ((Flags.chop and wantedMutation(tree))
-                    or (Flags.chocolate and chocolateOnly(tree))) then
-                    pending = true
-                end
+                if isWanted(tree) and not done[tree:GetAttribute("TreeId") or tree] then left = true end
             end
-            visited[zone.index] = not pending and (visited[zone.index] or os.clock()) or nil
+            pending[zone.index] = left
+            checked[zone.index] = true
         end
     end
 end
@@ -395,12 +412,12 @@ local function scout(id)
     for i = #zones, 1, -1 do
         local zone = zones[i]
         if zone.index <= Config.MaxZone and not hasTrees(zone.inst)
-            and os.clock() - (visited[zone.index] or -math.huge) > RESET_SECONDS then
+            and (not checked[zone.index] or pending[zone.index]) then
             local center = zoneCenter(zone.index)
-            if not center and os.clock() - (visited[0] or -math.huge) > RESET_SECONDS then
+            if not center and not checked[0] then
                 if tweenTo(Config.HomeCFrame, id) then
                     task.wait(3)
-                    visited[0] = os.clock()
+                    checked[0] = true
                     rememberZones()
                 end
                 return true
@@ -420,7 +437,10 @@ local function scout(id)
                     end
                     rememberZones()
                 end
-                if active(id) and not hasTrees(zone.inst) then visited[zone.index] = os.clock() end
+                if active(id) then
+                    checked[zone.index] = true
+                    if not hasTrees(zone.inst) then pending[zone.index] = nil end
+                end
                 return true
             end
         end
@@ -431,27 +451,22 @@ end
 local function farmStep(id)
     if not rootPart() then return end
     rememberZones()
-    local tree, mutation, zone, pick, collect
-    if Flags.chop then
+    local tree, mutation, zone
+    if Flags.chop and next(Config.Selected) ~= nil then
         tree, mutation, zone = findTarget(wantedMutation)
-        pick, collect = wantedMutation, true
+        if tree then return harvest(tree, mutation, zone, wantedMutation, true, id) end
+        if scout(id) then return end
     end
-    if not tree and Flags.chocolate then
+    if Flags.chocolate then
         tree, mutation, zone = findTarget(chocolateOnly)
-        pick, collect = chocolateOnly, false
+        if tree then return harvest(tree, mutation, zone, chocolateOnly, false, id) end
+        if scout(id) then return end
+        if findTarget(chocolateOnly, true) then return end
     end
-    if tree then
-        harvest(tree, mutation, zone, pick, collect, id)
-    elseif (Flags.chocolate or (Flags.chop and next(Config.Selected) ~= nil)) and scout(id) then
-        return
-    elseif Flags.train then
-        train(id)
-    elseif not (Flags.chocolate and findTarget(chocolateOnly, true)) then
-        -- ga ada kerjaan: balik kalau posisinya belum di koordinat
-        local root = rootPart()
-        if root and (root.Position - Config.HomeCFrame.Position).Magnitude > 6 then
-            tweenTo(Config.HomeCFrame, id)
-        end
+    if Flags.train then return train(id) end
+    local root = rootPart()
+    if root and (root.Position - Config.HomeCFrame.Position).Magnitude > 6 then
+        tweenTo(Config.HomeCFrame, id)
     end
 end
 
@@ -670,7 +685,7 @@ end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
 local function restart()
     runId = runId + 1
-    table.clear(visited)
+    resetCycle()
     running = alive and (Flags.chop or Flags.chocolate or Flags.train)
     if activeTween then activeTween:Cancel() end
     if running then task.spawn(farmLoop, runId) else setStatus("") end
