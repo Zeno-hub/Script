@@ -21,11 +21,12 @@ local Config = {
     FruitRadius = 35,     -- belum dikalibrasi
     AxeKeyword = "axe",
     Selected = {},
+    RightClick = false,   -- klik kanan bisa kena pohon di bawah kursor
 }
 
 local Mutations = { "Shiny", "Wet", "Bloom", "Electric", "Chocolate", "Gold", "Toxic",
-    "Diamond", "Rainbow", "Volcanic", "Dark Matter", "Frozen", "Void", "Astral", 
-    "Nebula", "Divine", "+1000%", "Glitched" }
+    "Diamond", "Rainbow", "Volcanic", "Dark Matter", "Frozen", "Void", "Astral", "Nebula",
+    "Divine", "+1000%", "Glitched" }
 
 local alive, running, runId = true, false, 0
 local activeTween = nil
@@ -153,6 +154,33 @@ local function tweenTo(goal, id)
 end
 
 ---------------------------------------------------------------- tebang & pickup
+local function unequip()
+    local _, hum = rootPart()
+    if hum then hum:UnequipTools() end
+end
+
+local function trunkPosition(tree)
+    local trunk = tree:FindFirstChild("TrunkBase")
+    return trunk and trunk.Position or tree:GetPivot().Position, trunk
+end
+
+local function standPoint(tree, position, radius)
+    local best, bestGap = nil, -1
+    for step = 0, 15 do
+        local angle = step * math.pi / 8
+        local point = position + Vector3.new(math.cos(angle), 0, math.sin(angle)) * radius
+        local gap = math.huge
+        for _, other in ipairs(tree.Parent:GetChildren()) do
+            if other ~= tree and isStanding(other) then
+                local offset = (trunkPosition(other) - point) * Vector3.new(1, 0, 1)
+                gap = math.min(gap, offset.Magnitude)
+            end
+        end
+        if gap > bestGap then best, bestGap = point, gap end
+    end
+    return best
+end
+
 local function equipAxe()
     local _, hum, char = rootPart()
     if not hum then return nil end
@@ -197,13 +225,15 @@ local function chop(tree, before, position, id)
     local startHealth = tree:GetAttribute("Health")
     while active(id) and os.clock() - started < Config.ChopTimeout do
         if not isStanding(tree) or #newFruits(before, position) > 0 then return true end
+        -- batal kalau pohon ini udah bukan incaran
+        if not wantedMutation(tree) then return false end
         local tool = equipAxe()
         if not tool then
             setStatus("axe ga ketemu di backpack")
             return false
         end
         tool:Activate()
-        if mouse2click and (not isrbxactive or isrbxactive()) then pcall(mouse2click) end
+        if Config.RightClick and mouse2click and (not isrbxactive or isrbxactive()) then pcall(mouse2click) end
         task.wait(Config.SwingDelay)
         if os.clock() - started > 8 and tree:GetAttribute("Health") == startHealth then
             setStatus("health pohon ga turun, cek swing / jarak")
@@ -250,20 +280,19 @@ local function farmLoop(id)
                 setStatus("nyari mutasi, max zone " .. Config.MaxZone)
                 task.wait(1.5)
             elseif tweenTo(Config.HomeCFrame, id) then
-                equipAxe()
-                local trunk = tree:FindFirstChild("TrunkBase")
-                local position = trunk and trunk.Position or tree:GetPivot().Position
-                local root = rootPart()
-                local away = root and (root.Position - position) * Vector3.new(1, 0, 1) or Vector3.zero
-                away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
-                local stand = position + away * ((tree:GetAttribute("TrunkRadius") or 2.4) + Config.ChopGap)
+                unequip()
+                local position, trunk = trunkPosition(tree)
+                local stand = tree.Parent and standPoint(tree, position,
+                    (tree:GetAttribute("TrunkRadius") or 2.4) + Config.ChopGap) or position
                 local standY = trunk and trunk.Position.Y - trunk.Size.Y / 2 + 3 or Config.HomeCFrame.Position.Y
                 stand = Vector3.new(stand.X, standY, stand.Z)
                 setStatus("menuju " .. mutation .. " di zone " .. zone)
                 if tweenTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then
                     local before = snapshotFruits()
                     setStatus("nebang " .. mutation)
-                    if chop(tree, before, position, id) then
+                    local felled = wantedMutation(tree) and chop(tree, before, position, id)
+                    unequip()
+                    if felled then
                         task.wait(1)
                         local got = 0
                         for _, fruit in ipairs(newFruits(before, position)) do
@@ -306,7 +335,8 @@ end
 
 ---------------------------------------------------------------- gui
 local GAME_NAME = "Chop a Tree and Grow an Egg"
-local HUB_NAME = "KRIT Hub"
+local HUB_NAME = "Archeron Hub"
+local HUB_ICON = "" -- isi "rbxassetid://ID_GAMBAR"
 local W, H = 480, 280
 
 local BG, SIDE = Color3.fromRGB(8, 10, 16), Color3.fromRGB(13, 17, 28)
@@ -330,13 +360,27 @@ local holder = (gethui and gethui()) or LocalPlayer:WaitForChild("PlayerGui")
 for _, old in ipairs(holder:GetChildren()) do
     if old.Name == "ChopFarm" then old:Destroy() end
 end
-local gui = make("ScreenGui", { Name = "ChopFarm", ResetOnSpawn = false, DisplayOrder = 999 }, holder)
+local gui = make("ScreenGui", { Name = "ChopFarm", ResetOnSpawn = false, DisplayOrder = 999,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, holder)
 
 local viewport = workspace.CurrentCamera.ViewportSize
 local fit = math.min(1, (viewport.X - 40) / W, (viewport.Y - 40) / H)
 
 local main = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(W, H), BackgroundColor3 = BG, Active = true }, gui)
+    Size = UDim2.fromOffset(W, H), BackgroundColor3 = Color3.new(1, 1, 1), Active = true,
+    ClipsDescendants = true }, gui)
+make("UIGradient", { Rotation = 35, Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 42, 96)),
+    ColorSequenceKeypoint.new(0.45, BG),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 26, 64)) }) }, main)
+for i = 1, 10 do
+    local size = 3 + i % 4 * 2
+    local bubble = make("Frame", { Size = UDim2.fromOffset(size, size), Position = UDim2.new(i / 11, 0, 1, 10),
+        BackgroundColor3 = ACCENT, BackgroundTransparency = 0.45, BorderSizePixel = 0 }, main)
+    corner(bubble, 8)
+    TweenService:Create(bubble, TweenInfo.new(5 + i % 5, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1,
+        false, i * 0.4), { Position = UDim2.new(i / 11, 30, 0, -10) }):Play()
+end
 corner(main, 16)
 local scale = make("UIScale", { Scale = 0 }, main)
 local stroke = make("UIStroke", { Thickness = 2, Color = Color3.new(1, 1, 1) }, main)
@@ -359,8 +403,11 @@ local function button(parent, text, pos, size, color)
 end
 
 local header = make("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1, Active = true }, main)
-label(header, GAME_NAME, UDim2.fromOffset(16, 8), UDim2.new(1, -70, 0, 18), 15)
-label(header, HUB_NAME, UDim2.fromOffset(16, 27), UDim2.new(1, -70, 0, 14), 11, ACCENT)
+local icon = make("ImageLabel", { Position = UDim2.fromOffset(12, 7), Size = UDim2.fromOffset(36, 36),
+    BackgroundColor3 = ACCENT, Image = HUB_ICON }, header)
+corner(icon, 10)
+label(header, GAME_NAME, UDim2.fromOffset(58, 8), UDim2.new(1, -110, 0, 18), 14)
+label(header, HUB_NAME, UDim2.fromOffset(58, 27), UDim2.new(1, -110, 0, 14), 11, Color3.fromRGB(90, 200, 255))
 local hide = button(header, "X", UDim2.new(1, -40, 0, 10), UDim2.fromOffset(28, 28))
 make("Frame", { Position = UDim2.fromOffset(12, 48), Size = UDim2.new(1, -24, 0, 1),
     BackgroundColor3 = CARD, BorderSizePixel = 0 }, main)
@@ -383,40 +430,77 @@ end
 local function addPage(name, index)
     pages[name] = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false }, content)
     -- kategori ditaruh di tengah sidebar
-    tabs[name] = button(side, name, UDim2.new(0, 8, 0.5, -38 + (index - 1) * 42), UDim2.new(1, -16, 0, 34))
+    tabs[name] = button(side, name, UDim2.fromOffset(8, 8 + (index - 1) * 42), UDim2.new(1, -16, 0, 34))
     tabs[name].Activated:Connect(function() showPage(name) end)
     return pages[name]
 end
 local mainPage, settingsPage = addPage("Main", 1), addPage("Settings", 2)
 
 -- halaman main
-local start = button(mainPage, "MULAI", UDim2.new(), UDim2.new(0, 100, 0, 34), ACCENT)
-local status = label(mainPage, "siap", UDim2.fromOffset(110, 0), UDim2.new(1, -110, 0, 34), 11, MUTED)
+local function highestZone()
+    local zones = getZones()
+    return math.max(28, zones[1] and zones[1].index or 1)
+end
+
+local function input(parent, placeholder, text, pos, size)
+    local box = make("TextBox", { PlaceholderText = placeholder, Text = text, Position = pos, Size = size,
+        BackgroundColor3 = CARD, TextColor3 = TEXT, PlaceholderColor3 = MUTED, Font = Enum.Font.GothamBold,
+        TextSize = 12, ClearTextOnFocus = false }, parent)
+    corner(box)
+    make("UIStroke", { Color = ACCENT, Transparency = 0.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, box)
+    return box
+end
+
+local dropdown = button(mainPage, "Pilih mutasi (0)  v", UDim2.new(), UDim2.new(1, 0, 0, 34))
+local zoneLabel = label(mainPage, "Max zone (1 - " .. highestZone() .. ")", UDim2.fromOffset(4, 40), UDim2.new(1, -90, 0, 34))
+local zoneBox = input(mainPage, "28", tostring(Config.MaxZone), UDim2.new(1, -80, 0, 40), UDim2.fromOffset(80, 34))
+connect(zoneBox.FocusLost, function()
+    local n = tonumber(zoneBox.Text)
+    if n then Config.MaxZone = math.clamp(math.floor(n), 1, highestZone()) end
+    zoneBox.Text = tostring(Config.MaxZone)
+end)
+local start = button(mainPage, "MULAI", UDim2.fromOffset(0, 82), UDim2.new(1, 0, 0, 38), ACCENT)
+start.TextSize = 15
+local status = label(mainPage, "siap", UDim2.fromOffset(4, 126), UDim2.new(1, -8, 0, 40), 11, MUTED)
 status.TextWrapped = true
 setStatus = function(text) status.Text = text end
 
-local grid = make("ScrollingFrame", { Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 1, -44),
-    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = ACCENT,
-    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, mainPage)
-make("UIGridLayout", { CellSize = UDim2.new(0.333, -6, 0, 30), CellPadding = UDim2.fromOffset(6, 6),
-    SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+local panel = make("Frame", { Position = UDim2.fromOffset(0, 40), Size = UDim2.new(1, 0, 1, -40),
+    BackgroundTransparency = 1, Visible = false, ZIndex = 5 }, mainPage)
+local search = input(panel, "cari mutasi...", "", UDim2.new(), UDim2.new(1, 0, 0, 30))
+local list = make("ScrollingFrame", { Position = UDim2.fromOffset(0, 36), Size = UDim2.new(1, 0, 1, -36),
+    BackgroundColor3 = SIDE, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = ACCENT,
+    CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, panel)
+make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+
+local chips, count = {}, 0
 for i, mutation in ipairs(Mutations) do
-    local chip = button(grid, mutation, UDim2.new(), UDim2.new())
+    local chip = button(list, mutation, UDim2.new(), UDim2.new(1, -8, 0, 28))
     chip.LayoutOrder = i
+    chips[mutation] = chip
     chip.Activated:Connect(function()
         local on = not Config.Selected[mutation]
         Config.Selected[mutation] = on or nil
+        count = count + (on and 1 or -1)
+        dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (panel.Visible and "^" or "v")
         fade(chip, { BackgroundColor3 = on and ACCENT or CARD })
     end)
 end
+connect(search:GetPropertyChangedSignal("Text"), function()
+    local query = string.lower(search.Text)
+    for name, chip in pairs(chips) do
+        chip.Visible = string.find(string.lower(name), query, 1, true) ~= nil
+    end
+    list.CanvasPosition = Vector2.zero
+end)
+dropdown.Activated:Connect(function()
+    local show = not panel.Visible
+    panel.Visible = show
+    zoneLabel.Visible, zoneBox.Visible, start.Visible, status.Visible = not show, not show, not show, not show
+    dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (show and "^" or "v")
+end)
 
 -- halaman settings
-local function highestZone()
-    local zones = getZones()
-    return zones[1] and zones[1].index or 1
-end
-Config.MaxZone = highestZone()
-
 local function stepper(y, title, key, step, minValue, maxValue)
     local card = make("Frame", { Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 40),
         BackgroundColor3 = SIDE }, settingsPage)
@@ -433,7 +517,11 @@ local function stepper(y, title, key, step, minValue, maxValue)
     refresh()
 end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
-stepper(48, "Max zone", "MaxZone", 1, 1, highestZone)
+local click = button(settingsPage, "Klik kanan tambahan: OFF", UDim2.fromOffset(0, 48), UDim2.new(1, 0, 0, 34))
+click.Activated:Connect(function()
+    Config.RightClick = not Config.RightClick
+    click.Text = "Klik kanan tambahan: " .. (Config.RightClick and "ON" or "OFF")
+end)
 button(settingsPage, "Copy struktur zone (debug)", UDim2.fromOffset(0, 96), UDim2.new(1, 0, 0, 34)).Activated:Connect(dumpZones)
 local unload = button(settingsPage, "Unload script", UDim2.fromOffset(0, 138), UDim2.new(1, 0, 0, 34), RED)
 
@@ -452,7 +540,7 @@ end
 start.Activated:Connect(function() setRunning(not running) end)
 
 -- tombol buka tutup
-local toggle = button(gui, "KH", UDim2.new(0, 16, 0.3, 0), UDim2.fromOffset(46, 46), BG)
+local toggle = button(gui, "AH", UDim2.new(0, 16, 0.3, 0), UDim2.fromOffset(46, 46), BG)
 toggle.TextSize = 16
 toggle.TextColor3 = ACCENT
 toggle:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 14)
