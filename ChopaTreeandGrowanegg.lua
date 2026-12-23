@@ -31,9 +31,16 @@ local Mutations = { "Shiny", "Wet", "Bloom", "Electric", "Chocolate", "Gold", "T
 local alive, running, runId = true, false, 0
 local Flags = { chop = false, chocolate = false, train = false }
 local activeTween = nil
-local skipped = setmetatable({}, { __mode = "k" })
 local connections = {}
 local setStatus = function() end
+local done = {} -- pohon yang gagal ditebang, dilewati sampai siklus berikutnya
+local lastLog = nil
+local function log(message)
+    if message ~= lastLog then
+        lastLog = message
+        print("[AH] " .. message)
+    end
+end
 
 local function connect(signal, fn)
     local c = signal:Connect(fn)
@@ -96,7 +103,7 @@ local function rootPart()
 end
 
 -- zona tertinggi dulu, lalu pohon terdekat
-local function findTarget(pick, includeSkipped)
+local function findTarget(pick)
     local root = rootPart()
     if not root then return nil end
     for _, zone in ipairs(getZones()) do
@@ -105,7 +112,7 @@ local function findTarget(pick, includeSkipped)
             local folder = zone.inst:FindFirstChild("Trees")
             if folder then trees = folder:GetChildren() end
             for _, tree in ipairs(trees) do
-                if (includeSkipped or (skipped[tree] or 0) < os.clock()) and isStanding(tree) then
+                if isStanding(tree) and not done[tree:GetAttribute("TreeId") or tree] then
                     local mutation = pick(tree)
                     local dist = (tree:GetPivot().Position - root.Position).Magnitude
                     if mutation and dist < bestDist then
@@ -274,9 +281,8 @@ local function chocolateOnly(tree)
     return nil
 end
 
-local done = {}
-
 local function harvest(tree, mutation, zone, pick, collect, id)
+    log("tebang " .. mutation .. " zone " .. zone)
     unequip()
     if not tree.Parent then return end
     local position, trunk = trunkPosition(tree)
@@ -299,8 +305,9 @@ local function harvest(tree, mutation, zone, pick, collect, id)
         tweenTo(Config.HomeCFrame, id)
         task.wait(1)
     end
-    skipped[tree] = os.clock() + 15
-    done[tree:GetAttribute("TreeId") or tree] = true
+    log("hasil zone " .. zone .. ": tumbang=" .. tostring(felled == true)
+        .. " health=" .. tostring(tree:GetAttribute("Health")) .. " state=" .. tostring(tree:GetAttribute("State")))
+    if not felled and active(id) then done[tree:GetAttribute("TreeId") or tree] = true end
 end
 
 -- plot yang tulisan Username-nya sama dengan nama player
@@ -426,7 +433,7 @@ local function scout(id)
                 return true
             end
             if center then
-                setStatus("")
+                log("cek zone " .. zone.index)
                 if tweenTo(CFrame.new(center), id) then
                     local root = rootPart()
                     if root then
@@ -465,9 +472,12 @@ local function farmStep(id)
         tree, mutation, zone = findTarget(chocolateOnly)
         if tree then return harvest(tree, mutation, zone, chocolateOnly, false, id) end
         if scout(id) then return end
-        if findTarget(chocolateOnly, true) then return end
     end
-    if Flags.train then return train(id) end
+    if Flags.train then
+        log("training, plot tersimpan=" .. tostring(trainSpot ~= nil))
+        return train(id)
+    end
+    log("balik ke koordinat")
     local root = rootPart()
     if root and (root.Position - Config.HomeCFrame.Position).Magnitude > 6 then
         tweenTo(Config.HomeCFrame, id)
