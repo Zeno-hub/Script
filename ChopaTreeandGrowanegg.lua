@@ -319,31 +319,34 @@ local function myPlot()
     return nil
 end
 
-local function train(id)
-    local root = rootPart()
+-- posisi training disimpan, soalnya plot ikut ke-unload kalau karakter jauh
+local trainSpot = nil
+
+local function rememberTraining()
     local plot = myPlot()
-    if not root then return end
-    if not plot then
-        setStatus("plot lu ga ketemu")
-        return
-    end
-    local training = plot:FindFirstChild("Training", true)
+    local training = plot and plot:FindFirstChild("Training", true)
     local bark = training and training:FindFirstChild("Bark", true)
-    if not bark or not bark:IsA("BasePart") then
-        setStatus("Bark di " .. plot.Name .. " ga ketemu")
-        return
-    end
+    if not bark or not bark:IsA("BasePart") then return end
     -- sisi depan diambil ke arah Spawn plot (asumsi)
     local spawnPoint = plot:FindFirstChild("Spawn", true)
-    local from = spawnPoint and spawnPoint:IsA("BasePart") and spawnPoint.Position or root.Position
+    local root = rootPart()
+    local from = spawnPoint and spawnPoint:IsA("BasePart") and spawnPoint.Position
+        or (not trainSpot and root and root.Position)
+    if not from then return end
     local away = (from - bark.Position) * Vector3.new(1, 0, 1)
     away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
-    local radius = math.max(bark.Size.X, bark.Size.Y, bark.Size.Z) / 2 + Config.TrainGap
-    local stand = bark.Position + away * radius
-    if (root.Position - stand).Magnitude > 4 then
-        tweenTo(CFrame.lookAt(stand, Vector3.new(bark.Position.X, stand.Y, bark.Position.Z)), id)
+    local stand = bark.Position + away * (math.max(bark.Size.X, bark.Size.Y, bark.Size.Z) / 2 + Config.TrainGap)
+    trainSpot = CFrame.lookAt(stand, Vector3.new(bark.Position.X, stand.Y, bark.Position.Z))
+end
+
+local function train(id)
+    rememberTraining()
+    -- belum pernah keliatan: balik ke koordinat dulu biar plot ke-load
+    local goal = trainSpot or Config.HomeCFrame
+    local root = rootPart()
+    if root and (root.Position - goal.Position).Magnitude > 4 then
+        tweenTo(goal, id)
     end
-    setStatus("training di " .. plot.Name)
 end
 
 -- prioritas: auto chop, lalu chocolate, lalu training
@@ -450,6 +453,7 @@ end
 
 local function farmStep(id)
     if not rootPart() then return end
+    rememberTraining()
     rememberZones()
     local tree, mutation, zone
     if Flags.chop and next(Config.Selected) ~= nil then
