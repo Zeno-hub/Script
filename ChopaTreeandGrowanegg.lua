@@ -20,6 +20,7 @@ local Config = {
     FruitRadius = 35,     -- belum dikalibrasi
     AxeKeyword = "axe",
     Selected = {},
+    TrainGap = 3,         -- jarak di depan Bark, belum dikalibrasi
     GiantMin = 1000,      -- nilai attribute Giant untuk +1000% (info dari user)
 }
 
@@ -28,6 +29,7 @@ local Mutations = { "Shiny", "Wet", "Bloom", "Electric", "Chocolate", "Gold", "T
     "Divine", "+1000%", "Glitched" }
 
 local alive, running, runId = true, false, 0
+local Flags = { chop = false, chocolate = false, train = false }
 local activeTween = nil
 local skipped = setmetatable({}, { __mode = "k" })
 local connections = {}
@@ -94,7 +96,7 @@ local function rootPart()
 end
 
 -- zona tertinggi dulu, lalu pohon terdekat
-local function findTarget()
+local function findTarget(pick)
     local root = rootPart()
     if not root then return nil end
     for _, zone in ipairs(getZones()) do
@@ -104,7 +106,7 @@ local function findTarget()
             if folder then trees = folder:GetChildren() end
             for _, tree in ipairs(trees) do
                 if (skipped[tree] or 0) < os.clock() and isStanding(tree) then
-                    local mutation = wantedMutation(tree)
+                    local mutation = pick(tree)
                     local dist = (tree:GetPivot().Position - root.Position).Magnitude
                     if mutation and dist < bestDist then
                         best, bestDist, bestMutation = tree, dist, mutation
@@ -220,13 +222,13 @@ local function newFruits(before, position)
     return out
 end
 
-local function chop(tree, before, position, id)
+local function chop(tree, before, position, id, pick)
     local started = os.clock()
     local startHealth = tree:GetAttribute("Health")
     while active(id) and os.clock() - started < Config.ChopTimeout do
         if not isStanding(tree) or #newFruits(before, position) > 0 then return true end
         -- batal kalau pohon ini udah bukan incaran
-        if not wantedMutation(tree) then return false end
+        if not pick(tree) then return false end
         local tool = equipAxe()
         if not tool then
             setStatus("axe ga ketemu di backpack")
@@ -262,50 +264,105 @@ local function pickup(fruit, id)
     return not fruit.Parent or not prompt.Parent
 end
 
+local function chocolateOnly(tree)
+    local value = tree:GetAttribute("Mutation")
+    if type(value) == "string" and string.find(normalize(value), "chocolate", 1, true) == 1 then
+        return "Chocolate"
+    end
+    return nil
+end
+
+local function harvest(tree, mutation, zone, pick, collect, id)
+    if not tweenTo(Config.HomeCFrame, id) then return end
+    unequip()
+    if not tree.Parent then return end
+    local position, trunk = trunkPosition(tree)
+    local stand = standPoint(tree, position, (tree:GetAttribute("TrunkRadius") or 2.4) + Config.ChopGap)
+    local standY = trunk and trunk.Position.Y - trunk.Size.Y / 2 + 3 or Config.HomeCFrame.Position.Y
+    stand = Vector3.new(stand.X, standY, stand.Z)
+    setStatus("menuju " .. mutation .. " di zone " .. zone)
+    if not tweenTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then return end
+    local before = snapshotFruits()
+    setStatus("nebang " .. mutation)
+    local felled = pick(tree) and chop(tree, before, position, id, pick)
+    unequip()
+    if felled and collect then
+        task.wait(1)
+        for _, fruit in ipairs(newFruits(before, position)) do pickup(fruit, id) end
+        tweenTo(Config.HomeCFrame, id)
+        task.wait(1)
+    end
+    skipped[tree] = os.clock() + 15
+end
+
+-- plot yang tulisan Username-nya sama dengan nama player
+local function myPlot()
+    local plots = workspace:FindFirstChild("Plots")
+    if not plots then return nil end
+    local names = { [string.lower(LocalPlayer.Name)] = true, [string.lower(LocalPlayer.DisplayName)] = true }
+    for _, plot in ipairs(plots:GetChildren()) do
+        local billboard = plot:FindFirstChild("OwnerBillboard", true)
+        local username = billboard and billboard:FindFirstChild("Username", true)
+        if username and username:IsA("TextLabel") then
+            local text = string.gsub(string.lower(username.ContentText), "[@%s]", "")
+            if names[text] then return plot end
+        end
+    end
+    return nil
+end
+
+local function train()
+    local root = rootPart()
+    local plot = myPlot()
+    if not root then return end
+    if not plot then
+        setStatus("plot lu ga ketemu")
+        return
+    end
+    local training = plot:FindFirstChild("Training", true)
+    local bark = training and training:FindFirstChild("Bark", true)
+    if not bark or not bark:IsA("BasePart") then
+        setStatus("Bark di " .. plot.Name .. " ga ketemu")
+        return
+    end
+    -- sisi depan diambil ke arah Spawn plot (asumsi)
+    local spawnPoint = plot:FindFirstChild("Spawn", true)
+    local from = spawnPoint and spawnPoint:IsA("BasePart") and spawnPoint.Position or root.Position
+    local away = (from - bark.Position) * Vector3.new(1, 0, 1)
+    away = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
+    local radius = math.max(bark.Size.X, bark.Size.Y, bark.Size.Z) / 2 + Config.TrainGap
+    local stand = bark.Position + away * radius
+    if (root.Position - stand).Magnitude > 4 then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.CFrame = CFrame.lookAt(stand, Vector3.new(bark.Position.X, stand.Y, bark.Position.Z))
+    end
+    setStatus("training di " .. plot.Name)
+end
+
+-- prioritas: auto chop, lalu chocolate, lalu training
 local function farmLoop(id)
     while active(id) do
-        if not treeZonesFolder() then
-            setStatus("Workspace.Lobby.TreeZones ga ada")
-            task.wait(2)
-        elseif next(Config.Selected) == nil then
-            setStatus("pilih mutasi dulu")
-            task.wait(1)
-        elseif not rootPart() then
+        if not rootPart() then
             setStatus("nunggu respawn")
-            task.wait(1)
         else
-            local tree, mutation, zone = findTarget()
-            if not tree then
-                setStatus("nyari mutasi, max zone " .. Config.MaxZone)
-                task.wait(1.5)
-            elseif tweenTo(Config.HomeCFrame, id) then
-                unequip()
-                local position, trunk = trunkPosition(tree)
-                local stand = tree.Parent and standPoint(tree, position,
-                    (tree:GetAttribute("TrunkRadius") or 2.4) + Config.ChopGap) or position
-                local standY = trunk and trunk.Position.Y - trunk.Size.Y / 2 + 3 or Config.HomeCFrame.Position.Y
-                stand = Vector3.new(stand.X, standY, stand.Z)
-                setStatus("menuju " .. mutation .. " di zone " .. zone)
-                if tweenTo(CFrame.lookAt(stand, Vector3.new(position.X, stand.Y, position.Z)), id) then
-                    local before = snapshotFruits()
-                    setStatus("nebang " .. mutation)
-                    local felled = wantedMutation(tree) and chop(tree, before, position, id)
-                    unequip()
-                    if felled then
-                        task.wait(1)
-                        local got = 0
-                        for _, fruit in ipairs(newFruits(before, position)) do
-                            if pickup(fruit, id) then got = got + 1 end
-                        end
-                        setStatus("dapet " .. got .. " buah, pulang")
-                        tweenTo(Config.HomeCFrame, id)
-                        task.wait(1)
-                    end
-                    skipped[tree] = os.clock() + 15
-                end
+            local tree, mutation, zone, pick, collect
+            if Flags.chop then
+                tree, mutation, zone = findTarget(wantedMutation)
+                pick, collect = wantedMutation, true
+            end
+            if not tree and Flags.chocolate then
+                tree, mutation, zone = findTarget(chocolateOnly)
+                pick, collect = chocolateOnly, false
+            end
+            if tree then
+                harvest(tree, mutation, zone, pick, collect, id)
+            elseif Flags.train then
+                train()
+            else
+                setStatus(Flags.chop and next(Config.Selected) == nil and "pilih mutasi dulu" or "nunggu pohon incaran")
             end
         end
-        task.wait(0.1)
+        task.wait(1)
     end
 end
 
@@ -410,7 +467,7 @@ local function addPage(name, index)
     tabs[name].Activated:Connect(function() showPage(name) end)
     return pages[name]
 end
-local mainPage, settingsPage = addPage("Main", 1), addPage("Settings", 2)
+local mainPage, eventPage, settingsPage = addPage("Main", 1), addPage("Event", 2), addPage("Settings", 3)
 
 -- halaman main
 local function highestZone()
@@ -435,17 +492,27 @@ connect(zoneBox.FocusLost, function()
     if n then Config.MaxZone = math.clamp(math.floor(n), 1, highestZone()) end
     zoneBox.Text = tostring(Config.MaxZone)
 end)
-local row = make("TextButton", { Text = "", AutoButtonColor = false, Position = UDim2.fromOffset(0, 80),
-    Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = SIDE }, mainPage)
-corner(row, 10)
-label(row, "Auto Chop", UDim2.fromOffset(12, 0), UDim2.new(1, -80, 1, 0), 13)
-local track = make("Frame", { Position = UDim2.new(1, -58, 0.5, -11), Size = UDim2.fromOffset(46, 22),
-    BackgroundColor3 = CARD }, row)
-corner(track, 11)
-local knob = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16),
-    BackgroundColor3 = TEXT }, track)
-corner(knob, 8)
-local status = label(mainPage, "", UDim2.fromOffset(4, 120), UDim2.new(1, -8, 0, 40), 11, MUTED)
+local function makeToggle(page, text, y)
+    local row = make("TextButton", { Text = "", AutoButtonColor = false, Position = UDim2.fromOffset(0, y),
+        Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = SIDE }, page)
+    corner(row, 10)
+    label(row, text, UDim2.fromOffset(12, 0), UDim2.new(1, -80, 1, 0), 13)
+    local track = make("Frame", { Position = UDim2.new(1, -58, 0.5, -11), Size = UDim2.fromOffset(46, 22),
+        BackgroundColor3 = CARD }, row)
+    corner(track, 11)
+    local knob = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16),
+        BackgroundColor3 = TEXT }, track)
+    corner(knob, 8)
+    local function show(value)
+        fade(track, { BackgroundColor3 = value and ACCENT or CARD })
+        fade(knob, { Position = UDim2.fromOffset(value and 27 or 3, 3) })
+    end
+    return row, show
+end
+local row, showChop = makeToggle(mainPage, "Auto Chop", 80)
+local trainRow, showTrain = makeToggle(mainPage, "Auto Training", 120)
+local chocoRow, showChoco = makeToggle(eventPage, "Auto Chocolate (Not pickup)", 0)
+local status = label(mainPage, "", UDim2.fromOffset(4, 162), UDim2.new(1, -8, 0, 36), 11, MUTED)
 status.TextWrapped = true
 setStatus = function(text) status.Text = text end
 
@@ -480,7 +547,7 @@ end)
 dropdown.Activated:Connect(function()
     local show = not panel.Visible
     panel.Visible = show
-    for _, item in ipairs({ zoneLabel, zoneBox, row, status }) do
+    for _, item in ipairs({ zoneLabel, zoneBox, row, trainRow, status }) do
         item.Visible = not show
     end
     dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (show and "^" or "v")
@@ -503,19 +570,22 @@ local function stepper(y, title, key, step, minValue, maxValue)
     refresh()
 end
 stepper(0, "Tween speed", "TweenSpeed", 10, 10, 300)
-local function setRunning(value)
-    running = value
+local function restart()
     runId = runId + 1
-    fade(track, { BackgroundColor3 = value and ACCENT or CARD })
-    fade(knob, { Position = UDim2.fromOffset(value and 27 or 3, 3) })
-    if value then
-        task.spawn(farmLoop, runId)
-    else
-        if activeTween then activeTween:Cancel() end
-        setStatus("")
-    end
+    running = alive and (Flags.chop or Flags.chocolate or Flags.train)
+    if activeTween then activeTween:Cancel() end
+    if running then task.spawn(farmLoop, runId) else setStatus("") end
 end
-row.Activated:Connect(function() setRunning(not running) end)
+local function bind(toggleRow, show, key)
+    toggleRow.Activated:Connect(function()
+        Flags[key] = not Flags[key]
+        show(Flags[key])
+        restart()
+    end)
+end
+bind(row, showChop, "chop")
+bind(trainRow, showTrain, "train")
+bind(chocoRow, showChoco, "chocolate")
 
 -- tombol buka tutup
 local toggle = button(gui, "AH", UDim2.new(0, 16, 0.3, 0), UDim2.fromOffset(46, 46), BG)
@@ -569,8 +639,8 @@ hide.Activated:Connect(function() setOpen(false) end)
 
 local function destroy()
     if not alive then return end
-    setRunning(false)
     alive = false
+    restart()
     for _, c in ipairs(connections) do c:Disconnect() end
     gui:Destroy()
 end
