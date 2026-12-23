@@ -21,6 +21,7 @@ local Config = {
     FruitRadius = 35,     -- belum dikalibrasi
     AxeKeyword = "axe",
     Selected = {},
+    GiantMin = 1000,      -- nilai attribute Giant untuk +1000% (info dari user)
     RightClick = false,   -- klik kanan bisa kena pohon di bawah kursor
 }
 
@@ -48,7 +49,8 @@ end
 -- atribut pohon: Mutation (string), Giant (angka, 0 = biasa)
 local function wantedMutation(tree)
     local giant = tree:GetAttribute("Giant")
-    if Config.Selected["+1000%"] and type(giant) == "number" and giant > 0 then
+    if Config.Selected["+1000%"] and Config.GiantMin and type(giant) == "number"
+        and giant >= Config.GiantMin then
         return "+1000%"
     end
     local value = tree:GetAttribute("Mutation")
@@ -459,9 +461,24 @@ connect(zoneBox.FocusLost, function()
     if n then Config.MaxZone = math.clamp(math.floor(n), 1, highestZone()) end
     zoneBox.Text = tostring(Config.MaxZone)
 end)
-local start = button(mainPage, "MULAI", UDim2.fromOffset(0, 82), UDim2.new(1, 0, 0, 38), ACCENT)
-start.TextSize = 15
-local status = label(mainPage, "siap", UDim2.fromOffset(4, 126), UDim2.new(1, -8, 0, 40), 11, MUTED)
+local row = make("TextButton", { Text = "", AutoButtonColor = false, Position = UDim2.fromOffset(0, 80),
+    Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = SIDE }, mainPage)
+corner(row, 10)
+label(row, "Auto Chop", UDim2.fromOffset(12, 0), UDim2.new(1, -80, 1, 0), 13)
+local track = make("Frame", { Position = UDim2.new(1, -58, 0.5, -11), Size = UDim2.fromOffset(46, 22),
+    BackgroundColor3 = CARD }, row)
+corner(track, 11)
+local knob = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16),
+    BackgroundColor3 = TEXT }, track)
+corner(knob, 8)
+local giantLabel = label(mainPage, "Min nilai Giant (+1000%)", UDim2.fromOffset(4, 120), UDim2.new(1, -90, 0, 32))
+local giantBox = input(mainPage, "1000", tostring(Config.GiantMin), UDim2.new(1, -80, 0, 120), UDim2.fromOffset(80, 32))
+connect(giantBox.FocusLost, function()
+    local n = tonumber(giantBox.Text)
+    Config.GiantMin = n and n > 0 and n or nil
+    giantBox.Text = Config.GiantMin and tostring(Config.GiantMin) or ""
+end)
+local status = label(mainPage, "siap", UDim2.fromOffset(4, 158), UDim2.new(1, -8, 0, 40), 11, MUTED)
 status.TextWrapped = true
 setStatus = function(text) status.Text = text end
 
@@ -496,7 +513,9 @@ end)
 dropdown.Activated:Connect(function()
     local show = not panel.Visible
     panel.Visible = show
-    zoneLabel.Visible, zoneBox.Visible, start.Visible, status.Visible = not show, not show, not show, not show
+    for _, item in ipairs({ zoneLabel, zoneBox, row, giantLabel, giantBox, status }) do
+        item.Visible = not show
+    end
     dropdown.Text = "Pilih mutasi (" .. count .. ")  " .. (show and "^" or "v")
 end)
 
@@ -523,13 +542,30 @@ click.Activated:Connect(function()
     click.Text = "Klik kanan tambahan: " .. (Config.RightClick and "ON" or "OFF")
 end)
 button(settingsPage, "Copy struktur zone (debug)", UDim2.fromOffset(0, 96), UDim2.new(1, 0, 0, 34)).Activated:Connect(dumpZones)
-local unload = button(settingsPage, "Unload script", UDim2.fromOffset(0, 138), UDim2.new(1, 0, 0, 34), RED)
+button(settingsPage, "Scan nilai Giant", UDim2.fromOffset(0, 138), UDim2.new(1, 0, 0, 34)).Activated:Connect(function()
+    local lines = {}
+    for _, zone in ipairs(getZones()) do
+        local trees = zone.inst:FindFirstChild("Trees")
+        for _, tree in ipairs(trees and trees:GetChildren() or {}) do
+            local giant = tree:GetAttribute("Giant")
+            if type(giant) == "number" and giant > 0 then
+                table.insert(lines, "zone " .. zone.index .. " " .. tree.Name .. " Giant=" .. giant)
+            end
+        end
+    end
+    local text = #lines > 0 and table.concat(lines, "\n") or "ga ada pohon Giant sekarang"
+    print(text)
+    if setclipboard then setclipboard(text) end
+    showPage("Main")
+    setStatus(#lines > 0 and (lines[1] .. " (" .. #lines .. " pohon, di-copy)") or text)
+end)
+local unload = button(settingsPage, "Unload script", UDim2.fromOffset(0, 176), UDim2.new(1, 0, 0, 34), RED)
 
 local function setRunning(value)
     running = value
     runId = runId + 1
-    start.Text = value and "STOP" or "MULAI"
-    fade(start, { BackgroundColor3 = value and RED or ACCENT })
+    fade(track, { BackgroundColor3 = value and ACCENT or CARD })
+    fade(knob, { Position = UDim2.fromOffset(value and 27 or 3, 3) })
     if value then
         task.spawn(farmLoop, runId)
     else
@@ -537,7 +573,13 @@ local function setRunning(value)
         setStatus("berhenti")
     end
 end
-start.Activated:Connect(function() setRunning(not running) end)
+row.Activated:Connect(function()
+    if not running and Config.Selected["+1000%"] and not Config.GiantMin then
+        setStatus("+1000% dilewati: isi dulu min nilai Giant")
+        task.wait(2)
+    end
+    setRunning(not running)
+end)
 
 -- tombol buka tutup
 local toggle = button(gui, "AH", UDim2.new(0, 16, 0.3, 0), UDim2.fromOffset(46, 46), BG)
