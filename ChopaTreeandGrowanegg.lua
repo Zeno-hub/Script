@@ -96,7 +96,7 @@ local function rootPart()
 end
 
 -- zona tertinggi dulu, lalu pohon terdekat
-local function findTarget(pick)
+local function findTarget(pick, includeSkipped)
     local root = rootPart()
     if not root then return nil end
     for _, zone in ipairs(getZones()) do
@@ -105,7 +105,7 @@ local function findTarget(pick)
             local folder = zone.inst:FindFirstChild("Trees")
             if folder then trees = folder:GetChildren() end
             for _, tree in ipairs(trees) do
-                if (skipped[tree] or 0) < os.clock() and isStanding(tree) then
+                if (includeSkipped or (skipped[tree] or 0) < os.clock()) and isStanding(tree) then
                     local mutation = pick(tree)
                     local dist = (tree:GetPivot().Position - root.Position).Magnitude
                     if mutation and dist < bestDist then
@@ -342,11 +342,76 @@ end
 -- prioritas: auto chop, lalu chocolate, lalu training
 local needReturn = false -- habis nebang chocolate, belum balik
 
+-- streaming: zona jauh kosong sampai didatengin
+local zoneCenters, visited = {}, {}
+
+local function hasTrees(zone)
+    local trees = zone:FindFirstChild("Trees")
+    return trees ~= nil and #trees:GetChildren() > 0
+end
+
+local function rememberZones()
+    for _, zone in ipairs(getZones()) do
+        local ground = zone.inst:FindFirstChild("Ground")
+        if ground and ground:IsA("BasePart") then
+            zoneCenters[zone.index] = ground.Position + Vector3.new(0, ground.Size.Y / 2 + 3, 0)
+        end
+    end
+end
+
+-- posisi zona yang belum pernah ke-load ditebak lurus dari 2 zona sebelumnya (asumsi)
+local function zoneCenter(index)
+    if zoneCenters[index] then return zoneCenters[index] end
+    local last, prev
+    for i = index - 1, 1, -1 do
+        if zoneCenters[i] then
+            if last then prev = i break end
+            last = i
+        end
+    end
+    if not prev then return nil end
+    local step = (zoneCenters[last] - zoneCenters[prev]) / (last - prev)
+    return zoneCenters[last] + step * (index - last)
+end
+
+-- datengin satu zona kosong, true kalau jalan
+local function scout(id)
+    rememberZones()
+    local zones = getZones()
+    for i = #zones, 1, -1 do
+        local zone = zones[i]
+        if zone.index <= Config.MaxZone and not hasTrees(zone.inst)
+            and os.clock() - (visited[zone.index] or -math.huge) > 60 then
+            local center = zoneCenter(zone.index)
+            if center then
+                setStatus("ngecek zone " .. zone.index)
+                if tweenTo(CFrame.new(center), id) then
+                    local root = rootPart()
+                    if root then
+                        root.Anchored = true -- biar ga jatuh selama map loading
+                        local started = os.clock()
+                        while active(id) and not hasTrees(zone.inst) and os.clock() - started < 4 do
+                            task.wait(0.2)
+                        end
+                        task.wait(0.5)
+                        root.Anchored = false
+                    end
+                    visited[zone.index] = os.clock()
+                    rememberZones()
+                end
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function farmLoop(id)
     while active(id) do
         if not rootPart() then
             setStatus("nunggu respawn")
         else
+            rememberZones()
             local tree, mutation, zone, pick, collect
             if Flags.chop then
                 tree, mutation, zone = findTarget(wantedMutation)
@@ -359,9 +424,14 @@ local function farmLoop(id)
             if tree then
                 harvest(tree, mutation, zone, pick, collect, id)
                 needReturn = not collect
+            elseif (Flags.chocolate or (Flags.chop and next(Config.Selected) ~= nil)) and scout(id) then
+                needReturn = not Flags.chop
             elseif Flags.train then
                 needReturn = false
                 train()
+            elseif Flags.chocolate and findTarget(chocolateOnly, true) then
+                -- pohonnya masih ada tapi baru gagal ditebang: tunggu di tempat
+                setStatus("chocolate gagal ditebang, nyoba lagi sebentar")
             elseif needReturn then
                 setStatus("chocolate habis, balik")
                 if tweenTo(Config.HomeCFrame, id) then needReturn = false end
