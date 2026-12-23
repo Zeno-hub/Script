@@ -103,30 +103,29 @@ local function rootPart()
 end
 
 -- zona tertinggi dulu, lalu pohon terdekat
-local function findTarget(pick)
+-- nearest = true: paling deket dari semua zona, false: zona tertinggi dulu
+local function findTarget(pick, nearest)
     local root = rootPart()
     if not root then return nil end
+    local best, bestDist, bestMutation, bestZone = nil, math.huge, nil, nil
     for _, zone in ipairs(getZones()) do
         if zone.index <= Config.MaxZone then
-            local trees, best, bestDist, bestMutation = {}, nil, math.huge, nil
             local folder = zone.inst:FindFirstChild("Trees")
-            if folder then trees = folder:GetChildren() end
-            for _, tree in ipairs(trees) do
+            for _, tree in ipairs(folder and folder:GetChildren() or {}) do
                 if isStanding(tree) and not done[tree:GetAttribute("TreeId") or tree] then
                     local mutation = pick(tree)
                     local dist = (tree:GetPivot().Position - root.Position).Magnitude
                     if mutation and dist < bestDist then
-                        best, bestDist, bestMutation = tree, dist, mutation
+                        best, bestDist, bestMutation, bestZone = tree, dist, mutation, zone.index
                     end
                 end
             end
-            if best then return best, bestMutation, zone.index end
+            if best and not nearest then break end
         end
     end
-    return nil
+    return best, bestMutation, bestZone
 end
 
----------------------------------------------------------------- gerak
 local function active(id)
     return alive and running and id == runId
 end
@@ -462,15 +461,18 @@ local function farmStep(id)
     if not rootPart() then return end
     rememberTraining()
     rememberZones()
-    local tree, mutation, zone
-    if Flags.chop and next(Config.Selected) ~= nil then
-        tree, mutation, zone = findTarget(wantedMutation)
-        if tree then return harvest(tree, mutation, zone, wantedMutation, true, id) end
-        if scout(id) then return end
-    end
-    if Flags.chocolate then
-        tree, mutation, zone = findTarget(chocolateOnly)
-        if tree then return harvest(tree, mutation, zone, chocolateOnly, false, id) end
+    local chop = Flags.chop and next(Config.Selected) ~= nil
+    local choco = Flags.chocolate
+    if chop or choco then
+        local function pick(tree)
+            return (chop and wantedMutation(tree)) or (choco and chocolateOnly(tree)) or nil
+        end
+        local tree, mutation, zone = findTarget(pick, chop and choco)
+        if tree then
+            -- buah cuma diambil kalau pohonnya incaran Auto Chop
+            local collect = chop and wantedMutation(tree) ~= nil
+            return harvest(tree, mutation, zone, pick, collect, id)
+        end
         if scout(id) then return end
     end
     if Flags.train then
