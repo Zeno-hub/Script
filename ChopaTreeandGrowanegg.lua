@@ -344,8 +344,6 @@ local function train(id)
 end
 
 -- prioritas: auto chop, lalu chocolate, lalu training
-local needReturn = false -- habis nebang chocolate, belum balik
-
 -- streaming: zona jauh kosong sampai didatengin
 local zoneCenters, visited = {}, {}
 local RESET_SECONDS = 300 -- pohon reset tiap 5 menit
@@ -420,9 +418,9 @@ local function scout(id)
                         task.wait(0.5)
                         root.Anchored = false
                     end
-                    visited[zone.index] = os.clock()
                     rememberZones()
                 end
+                if active(id) and not hasTrees(zone.inst) then visited[zone.index] = os.clock() end
                 return true
             end
         end
@@ -430,38 +428,40 @@ local function scout(id)
     return false
 end
 
+local function farmStep(id)
+    if not rootPart() then return end
+    rememberZones()
+    local tree, mutation, zone, pick, collect
+    if Flags.chop then
+        tree, mutation, zone = findTarget(wantedMutation)
+        pick, collect = wantedMutation, true
+    end
+    if not tree and Flags.chocolate then
+        tree, mutation, zone = findTarget(chocolateOnly)
+        pick, collect = chocolateOnly, false
+    end
+    if tree then
+        harvest(tree, mutation, zone, pick, collect, id)
+    elseif (Flags.chocolate or (Flags.chop and next(Config.Selected) ~= nil)) and scout(id) then
+        return
+    elseif Flags.train then
+        train(id)
+    elseif not (Flags.chocolate and findTarget(chocolateOnly, true)) then
+        -- ga ada kerjaan: balik kalau posisinya belum di koordinat
+        local root = rootPart()
+        if root and (root.Position - Config.HomeCFrame.Position).Magnitude > 6 then
+            tweenTo(Config.HomeCFrame, id)
+        end
+    end
+end
+
 local function farmLoop(id)
     while active(id) do
-        if not rootPart() then
-            setStatus("nunggu respawn")
-        else
-            rememberZones()
-            local tree, mutation, zone, pick, collect
-            if Flags.chop then
-                tree, mutation, zone = findTarget(wantedMutation)
-                pick, collect = wantedMutation, true
-            end
-            if not tree and Flags.chocolate then
-                tree, mutation, zone = findTarget(chocolateOnly)
-                pick, collect = chocolateOnly, false
-            end
-            if tree then
-                harvest(tree, mutation, zone, pick, collect, id)
-                needReturn = not collect
-            elseif (Flags.chocolate or (Flags.chop and next(Config.Selected) ~= nil)) and scout(id) then
-                needReturn = true
-            elseif Flags.train then
-                needReturn = false
-                train(id)
-            elseif Flags.chocolate and findTarget(chocolateOnly, true) then
-                -- pohonnya masih ada tapi baru gagal ditebang: tunggu di tempat
-                setStatus("chocolate gagal ditebang, nyoba lagi sebentar")
-            elseif needReturn then
-                setStatus("chocolate habis, balik")
-                if tweenTo(Config.HomeCFrame, id) then needReturn = false end
-            else
-                setStatus(Flags.chop and next(Config.Selected) == nil and "pilih mutasi dulu" or "nunggu pohon incaran")
-            end
+        local ok, err = pcall(farmStep, id)
+        if not ok then
+            warn("[Archeron Hub] " .. tostring(err))
+            local root = rootPart()
+            if root then root.Anchored = false end
         end
         task.wait(1)
     end
